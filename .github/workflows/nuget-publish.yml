@@ -8,6 +8,7 @@ on:
 
 permissions:
   actions: read
+  id-token: write
 
 jobs:
   publish:
@@ -45,18 +46,28 @@ jobs:
           VERSION_CHANGED=$(jq -r '.versionChanged' ./nupkg/release-metadata.json)
           PRERELEASE=$(jq -r '.isPrerelease' ./nupkg/release-metadata.json)
           BRANCH="${{ github.event.workflow_run.head_branch }}"
+          TRIGGER="${{ github.event.workflow_run.event }}"
           PUBLISH=false
-          if [ "$VERSION_CHANGED" = "true" ] && [ "$BRANCH" = "master" ] && [ "$PRERELEASE" = "false" ]; then
+          if [ "$TRIGGER" = "workflow_dispatch" ] && { [ "$BRANCH" = "master" ] || [ "$BRANCH" = "dev" ]; }; then
+            PUBLISH=true
+          elif [ "$VERSION_CHANGED" = "true" ] && [ "$BRANCH" = "master" ] && [ "$PRERELEASE" = "false" ]; then
             PUBLISH=true
           elif [ "$VERSION_CHANGED" = "true" ] && [ "$BRANCH" = "dev" ] && [ "$PRERELEASE" = "true" ]; then
             PUBLISH=true
           fi
           echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
 
+      - name: NuGet Login
+        id: login
+        if: steps.gate.outputs.publish == 'true'
+        uses: NuGet/login@v1
+        with:
+          user: Yukari316
+
       - name: Push to NuGet
         if: steps.gate.outputs.publish == 'true'
         run: >-
           dotnet nuget push "./nupkg/*.nupkg"
-          --api-key ${{ secrets.NUGET_API_KEY }}
+          --api-key ${{ steps.login.outputs.NUGET_API_KEY }}
           --source https://api.nuget.org/v3/index.json
           --skip-duplicate
