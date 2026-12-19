@@ -16,4 +16,11 @@ public static class BasicCommands
     {
         await Helpers.SendReplyAsync(e, new MessageBody("ybb"));
     }
+
+    /// <summary>演示群聊中要求前置 @Bot 触发的指令（私聊中 RequireMention 自动忽略）。</summary>
+    [Command(Expressions = ["hello"], MatchType = MatchType.Full, RequireMention = true, Description = "需 @Bot 触发")]
+    public static async ValueTask Hello(MessageReceivedEvent e)
+    {
+        await Helpers.SendReplyAsync(e, new MessageBody("Ciallo~"));
+    }
 }
