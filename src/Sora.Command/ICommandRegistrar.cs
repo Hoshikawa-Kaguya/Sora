@@ -45,6 +45,16 @@ public interface ICommandRegistrar
     ///     Same auto-discovery semantics as <paramref name="beforeFilters" />.
     /// </param>
     /// <param name="superUserOnly">Requires a configured super user in addition to the member role.</param>
+    /// <param name="requireMention">
+    ///     Requires group messages to open with a leading mention targeting the bot account. Ignored when
+    ///     <paramref name="matchAllSegments" /> is <c>true</c> or when the message source is not
+    ///     <see cref="MessageSourceType.Group" />.
+    /// </param>
+    /// <param name="matchAllSegments">
+    ///     When <c>true</c>, bypasses leading-addressing checks (and ignores <paramref name="requireMention" />) and
+    ///     matches expressions against all segments formatted with segment tokens (for example <c>[@12345]</c>,
+    ///     <c>[image]</c>). When <c>false</c> (default), enforces leading addressing and matches plain text only.
+    /// </param>
     /// <returns>A unique command ID that can be used to unregister this command later.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="ownerType" /> or <paramref name="handler" /> is null.</exception>
     /// <exception cref="ArgumentException"><paramref name="ownerType" /> is not defined in <see cref="Assembly" />.</exception>
@@ -53,18 +63,20 @@ public interface ICommandRegistrar
         Type                                  ownerType,
         Func<MessageReceivedEvent, ValueTask> handler,
         string[]                              expressions,
-        MatchType                             matchType       = MatchType.Full,
-        MessageSourceScope                    sourceScope     = MessageSourceScope.Any,
-        MemberRole                            permissionLevel = MemberRole.Member,
-        int                                   priority        = 0,
-        bool                                  blockAfterMatch = true,
-        string                                description     = "",
-        bool                                  preventReentry  = true,
-        string                                reentryMessage  = "",
-        string                                prefix          = "",
-        CommandBeforeFilterAttribute[]?       beforeFilters   = null,
-        CommandAfterFilterAttribute[]?        afterFilters    = null,
-        bool                                  superUserOnly   = false);
+        MatchType                             matchType        = MatchType.Full,
+        MessageSourceScope                    sourceScope      = MessageSourceScope.Any,
+        MemberRole                            permissionLevel  = MemberRole.Member,
+        int                                   priority         = 0,
+        bool                                  blockAfterMatch  = true,
+        string                                description      = "",
+        bool                                  preventReentry   = true,
+        string                                reentryMessage   = "",
+        string                                prefix           = "",
+        CommandBeforeFilterAttribute[]?       beforeFilters    = null,
+        CommandAfterFilterAttribute[]?        afterFilters     = null,
+        bool                                  superUserOnly    = false,
+        bool                                  requireMention   = false,
+        bool                                  matchAllSegments = false);
 
     /// <summary>
     ///     Unregisters a dynamic command registered through this registrar. Messages that already read the previous

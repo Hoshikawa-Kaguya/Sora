@@ -56,6 +56,17 @@ internal sealed class CommandInfo
     /// <summary>Message sources the command accepts.</summary>
     public MessageSourceScope SourceScope { get; init; } = MessageSourceScope.Any;
 
+    /// <summary>
+    ///     Requires a leading mention of the bot account in group chats. Ignored for non-group sources or when
+    ///     <see cref="MatchAllSegments" /> is <c>true</c>.
+    /// </summary>
+    public bool RequireMention { get; init; }
+
+    /// <summary>
+    ///     Formats all message segments with segment tokens for matching and bypasses leading-addressing checks.
+    /// </summary>
+    public bool MatchAllSegments { get; init; }
+
     /// <summary>The assembly registration that owns this command.</summary>
     public required AssemblyRegistration Registration { get; init; }
 

@@ -30,4 +30,10 @@ public sealed class CommandFilterContext
 
     /// <summary>Whether the command blocks the event chain after matching.</summary>
     public required bool BlockAfterMatch { get; init; }
+
+    /// <summary>Whether the command requires a leading mention of the bot in group chats.</summary>
+    public bool RequireMention { get; init; }
+
+    /// <summary>Whether the command matches against all segments formatted with segment tokens.</summary>
+    public bool MatchAllSegments { get; init; }
 }

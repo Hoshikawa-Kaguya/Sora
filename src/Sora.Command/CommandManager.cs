@@ -177,7 +177,9 @@ public sealed class CommandManager
         string                                prefix,
         CommandBeforeFilterAttribute[]?       beforeFilters,
         CommandAfterFilterAttribute[]?        afterFilters,
-        bool                                  superUserOnly)
+        bool                                  superUserOnly,
+        bool                                  requireMention,
+        bool                                  matchAllSegments)
     {
         ArgumentNullException.ThrowIfNull(ownerType);
         ArgumentNullException.ThrowIfNull(handler);
@@ -214,10 +216,12 @@ public sealed class CommandManager
                 CommandId       = commandId,
                 Method          = handler.Method,
                 DynamicHandler  = handler,
-                Expressions     = expressions,
-                MatchType       = matchType,
-                SourceScope     = sourceScope,
-                PermissionLevel = permissionLevel,
+                Expressions      = expressions,
+                MatchType        = matchType,
+                SourceScope      = sourceScope,
+                RequireMention   = requireMention,
+                MatchAllSegments = matchAllSegments,
+                PermissionLevel  = permissionLevel,
                 SuperUserOnly   = superUserOnly,
                 Priority        = priority,
                 BlockAfterMatch = blockAfterMatch,
@@ -239,7 +243,7 @@ public sealed class CommandManager
         }
 
         _logger.LogInformation(
-            "Registered dynamic command [{CommandName}] via {MatchType} (id: {CommandId}, owner: {OwnerType}, scope: {SourceScope}, priority: {Priority}, block: {BlockAfterMatch}, before-filters: {BeforeCount}, after-filters: {AfterCount})",
+            "Registered dynamic command [{CommandName}] via {MatchType} (id: {CommandId}, owner: {OwnerType}, scope: {SourceScope}, priority: {Priority}, block: {BlockAfterMatch}, require-mention: {RequireMention}, match-all-segments: {MatchAllSegments}, before-filters: {BeforeCount}, after-filters: {AfterCount})",
             handler.Method.Name,
             matchType,
             commandId,
@@ -247,9 +251,11 @@ public sealed class CommandManager
             sourceScope,
             priority,
             blockAfterMatch,
+            requireMention,
+            matchAllSegments,
             frozenBefore.Length,
             frozenAfter.Length);
-        WarnIfEmptySourceScope(handler.Method.Name, sourceScope);
+        WarnIfMisconfigured(handler.Method.Name, sourceScope, requireMention, matchAllSegments);
 
         return commandId;
     }
@@ -395,10 +401,12 @@ public sealed class CommandManager
                 {
                     Method          = method,
                     Instance        = instance,
-                    Expressions     = cmdAttr.Expressions,
-                    MatchType       = cmdAttr.MatchType,
-                    SourceScope     = cmdAttr.SourceScope,
-                    PermissionLevel = cmdAttr.PermissionLevel,
+                    Expressions      = cmdAttr.Expressions,
+                    MatchType        = cmdAttr.MatchType,
+                    SourceScope      = cmdAttr.SourceScope,
+                    RequireMention   = cmdAttr.RequireMention,
+                    MatchAllSegments = cmdAttr.MatchAllSegments,
+                    PermissionLevel  = cmdAttr.PermissionLevel,
                     SuperUserOnly   = cmdAttr.SuperUserOnly,
                     Priority        = cmdAttr.Priority,
                     BlockAfterMatch = cmdAttr.BlockAfterMatch,
@@ -444,29 +452,53 @@ public sealed class CommandManager
         foreach (CommandInfo info in batch)
         {
             _logger.LogInformation(
-                "Registered command [{CommandName}] via {MatchType} (owner: {OwnerType}, scope: {SourceScope}, priority: {Priority}, block: {BlockAfterMatch}, before-filters: {BeforeCount}, after-filters: {AfterCount})",
+                "Registered command [{CommandName}] via {MatchType} (owner: {OwnerType}, scope: {SourceScope}, priority: {Priority}, block: {BlockAfterMatch}, require-mention: {RequireMention}, match-all-segments: {MatchAllSegments}, before-filters: {BeforeCount}, after-filters: {AfterCount})",
                 info.Method.Name,
                 info.MatchType,
                 info.OwnerType.FullName,
                 info.SourceScope,
                 info.Priority,
                 info.BlockAfterMatch,
+                info.RequireMention,
+                info.MatchAllSegments,
                 info.BeforeFilters.Count,
                 info.AfterFilters.Count);
-            WarnIfEmptySourceScope(info.Method.Name, info.SourceScope);
+            WarnIfMisconfigured(info.Method.Name, info.SourceScope, info.RequireMention, info.MatchAllSegments);
         }
     }
 
     /// <summary>
-    ///     Warns that a command whose source scope contains no message source can never match.
+    ///     Warns about contradictory or ineffective command configuration, such as an empty source scope or a
+    ///     <see cref="CommandAttribute.RequireMention" /> flag that is always ignored.
     /// </summary>
-    private void WarnIfEmptySourceScope(string commandName, MessageSourceScope sourceScope)
+    private void WarnIfMisconfigured(
+        string             commandName,
+        MessageSourceScope sourceScope,
+        bool               requireMention,
+        bool               matchAllSegments)
     {
         if ((sourceScope & MessageSourceScope.Any) == 0)
+        {
             _logger.LogWarning(
                 "Command [{CommandName}] declares source scope {SourceScope} without any message source; it will never match",
                 commandName,
                 sourceScope);
+            return;
+        }
+
+        if (requireMention && matchAllSegments)
+        {
+            _logger.LogWarning(
+                "Command [{CommandName}] sets RequireMention together with MatchAllSegments; RequireMention is ignored when MatchAllSegments is enabled",
+                commandName);
+        }
+        else if (requireMention && (sourceScope & MessageSourceScope.Group) == 0)
+        {
+            _logger.LogWarning(
+                "Command [{CommandName}] sets RequireMention but source scope {SourceScope} does not include Group; RequireMention is ignored for non-group messages",
+                commandName,
+                sourceScope);
+        }
     }
 
     /// <summary>
@@ -777,17 +809,23 @@ public sealed class CommandManager
     /// <returns>A <see cref="ValueTask" /> representing the asynchronous operation.</returns>
     internal async ValueTask HandleMessageEventAsync(MessageReceivedEvent e, CancellationToken ct = default)
     {
-        string text = e.Message.BodySnapshot.GetText().Trim();
-        if (string.IsNullOrEmpty(text)) return;
+        ReceivedMessageBody body = e.Message.BodySnapshot;
+        if (body.Count == 0) return;
 
         // The table is immutable, already ordered and rebuilt only when registrations change.
         ExecutionTable table = Volatile.Read(ref _executionTable);
+        if (table.Segments.Length == 0) return;
+
+        string?            plainText         = null;
+        string?            allSegmentsText   = null;
+        LeadingAddressing? leadingAddressing = null;
+
         foreach (AssemblySegment segment in table.Segments)
         foreach (CommandInfo cmd in segment.Commands)
         {
             ct.ThrowIfCancellationRequested();
             if (!e.IsContinueEventChain) return;
-            if (!IsCommandMatched(cmd, e, text)) continue;
+            if (!IsCommandMatched(cmd, e, body, ref plainText, ref allSegmentsText, ref leadingAddressing)) continue;
 
             _logger.LogInformation(
                 "Matched command [{CommandName}] via {MatchType} ",
@@ -837,9 +875,15 @@ public sealed class CommandManager
     }
 
     /// <summary>
-    ///     Checks source scope, permissions and match expressions of a command.
+    ///     Checks source scope, permissions, leading addressing and match expressions of a command.
     /// </summary>
-    private bool IsCommandMatched(CommandInfo cmd, MessageReceivedEvent e, string text)
+    private bool IsCommandMatched(
+        CommandInfo            cmd,
+        MessageReceivedEvent   e,
+        ReceivedMessageBody    body,
+        ref string?            plainText,
+        ref string?            allSegmentsText,
+        ref LeadingAddressing? leadingAddressing)
     {
         // Filter by source scope
         if (!cmd.SourceScope.Contains(e.Message.SourceType))
@@ -851,10 +895,33 @@ public sealed class CommandManager
         if (cmd.PermissionLevel > MemberRole.Member && e.Member is not null && e.Member.Role < cmd.PermissionLevel)
             return false;
 
+        string matchText;
+        if (cmd.MatchAllSegments)
+        {
+            allSegmentsText ??= CommandSegmentFormatter.FormatAllSegments(body);
+            matchText       =   allSegmentsText;
+        }
+        else
+        {
+            leadingAddressing ??= CommandSegmentFormatter.ResolveLeadingAddressing(body, e.SelfId);
+            if (leadingAddressing == LeadingAddressing.Other)
+                return false;
+            if (cmd.RequireMention
+                && e.Message.SourceType == MessageSourceType.Group
+                && leadingAddressing != LeadingAddressing.Self)
+                return false;
+
+            plainText ??= body.GetText().Trim();
+            matchText =   plainText;
+        }
+
+        if (string.IsNullOrEmpty(matchText))
+            return false;
+
         // Try matching
         return _matchers.TryGetValue(cmd.MatchType, out ICommandMatcher? matcher)
                && cmd.Expressions.Select(expr => BuildFullExpression(cmd, expr))
-                     .Any(fullExpr => matcher.IsMatch(text, fullExpr));
+                     .Any(fullExpr => matcher.IsMatch(matchText, fullExpr));
     }
 
     private async ValueTask ExecuteMatchedCommandAsync(
@@ -1043,8 +1110,10 @@ public sealed class CommandManager
             MatchType       = cmd.MatchType,
             DeclaringType   = cmd.Method.DeclaringType!,
             Attributes      = Array.AsReadOnly([.. cmd.Attributes]),
-            Description     = cmd.Description,
-            BlockAfterMatch = cmd.BlockAfterMatch
+            Description      = cmd.Description,
+            BlockAfterMatch  = cmd.BlockAfterMatch,
+            RequireMention   = cmd.RequireMention,
+            MatchAllSegments = cmd.MatchAllSegments
         };
 
     /// <summary>

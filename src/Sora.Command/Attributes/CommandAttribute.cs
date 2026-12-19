@@ -48,4 +48,20 @@ public sealed class CommandAttribute : Attribute
     ///     <c>MessageSourceScope.Friend | MessageSourceScope.Temp</c>. Default is <see cref="MessageSourceScope.Any" />.
     /// </summary>
     public MessageSourceScope SourceScope { get; set; } = MessageSourceScope.Any;
+
+    /// <summary>
+    ///     Requires group messages to open with a leading mention targeting the bot account (after optional leading
+    ///     whitespace and reply segments). Ignored when <see cref="MatchAllSegments" /> is <c>true</c>, or when the
+    ///     message comes from a non-group source (<see cref="MessageSourceType.Friend" /> or
+    ///     <see cref="MessageSourceType.Temp" />). Default is <c>false</c>.
+    /// </summary>
+    public bool RequireMention { get; set; }
+
+    /// <summary>
+    ///     When <c>true</c>, bypasses leading-addressing checks (and ignores <see cref="RequireMention" />) and matches
+    ///     expressions against all segments formatted with read-only segment tokens (for example <c>[@12345]</c>,
+    ///     <c>[@all]</c>, <c>[image]</c>, <c>[audio]</c>). When <c>false</c> (default), rejects messages whose leading
+    ///     addressing targets another user or <c>@all</c> and matches plain text only.
+    /// </summary>
+    public bool MatchAllSegments { get; set; }
 }

@@ -774,6 +774,8 @@ public class CommandFilterTests : IDisposable
         Assert.Contains("pass", PassThroughBeforeAttribute.LastContext.Expressions);
         Assert.Equal(MatchType.Full, PassThroughBeforeAttribute.LastContext.MatchType);
         Assert.Equal(typeof(FilterTestCommands), PassThroughBeforeAttribute.LastContext.DeclaringType);
+        Assert.False(PassThroughBeforeAttribute.LastContext.RequireMention);
+        Assert.False(PassThroughBeforeAttribute.LastContext.MatchAllSegments);
     }
 
     /// <summary>

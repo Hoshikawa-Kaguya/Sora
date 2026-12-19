@@ -573,4 +573,242 @@ public class CommandTests : IDisposable
     }
 
 #endregion
+
+#region Leading Addressing, RequireMention, and MatchAllSegments Tests
+
+    /// <see cref="CommandManager.HandleMessageEventAsync" />
+    [Fact]
+    public async Task Command_LeadingAddressing_RejectsOtherAndAllowsSelf()
+    {
+        SkipIfNotReady();
+
+        BotIdentity primarySelf   = (await _fixture.PrimaryApi!.GetSelfInfoAsync(CT)).AssertSuccess();
+        UserId      primaryUserId = primarySelf.UserId;
+        GroupId     testGroup     = TestConfig.TestGroupId;
+        string      keyword       = $"!addr-{Guid.NewGuid():N}";
+
+        TaskCompletionSource<MessageReceivedEvent> commandTcs     = new();
+        TaskCompletionSource<MessageReceivedEvent> passthroughTcs = new();
+
+        ICommandRegistrar registrar = _fixture.Service!.Commands.TestRegistrar();
+        Guid commandId = registrar.RegisterDynamicCommand(
+            typeof(CommandTests),
+            e =>
+            {
+                commandTcs.TrySetResult(e);
+                return ValueTask.CompletedTask;
+            },
+            [keyword],
+            MatchType.Full,
+            MessageSourceScope.Group,
+            description: "leading addressing test command");
+
+        Func<MessageReceivedEvent, ValueTask> eventHandler = e =>
+        {
+            if (e.Message.SenderId == _fixture.SecondaryUserId
+                && e.Message.GroupId == testGroup
+                && e.Message.Body.GetText().Contains(keyword))
+                passthroughTcs.TrySetResult(e);
+            return ValueTask.CompletedTask;
+        };
+        _fixture.Service.Events.OnMessageReceived += eventHandler;
+
+        try
+        {
+            // Step 1: [@Other] <keyword> must NOT match the default command and must continue to OnMessageReceived.
+            MessageBody otherMentionBody = new MessageBody()
+                                           .AddMention(_fixture.SecondaryUserId)
+                                           .AddText($" {keyword}");
+            SendMessageResult otherSent =
+                await _fixture.SecondaryApi!.SendGroupMessageAsync(testGroup, otherMentionBody, CT);
+            Assert.True(otherSent.IsSuccess, otherSent.ErrorMessage);
+            _output.WriteLine($"Sent leading @other message: messageId={otherSent.MessageId}");
+
+            await Task.WhenAny(passthroughTcs.Task, Task.Delay(8000, CT));
+            Assert.True(
+                passthroughTcs.Task.IsCompletedSuccessfully,
+                "Message with leading @other should pass through to OnMessageReceived");
+            MessageReceivedEvent passedEvt = await passthroughTcs.Task;
+            Assert.Equal(_fixture.SecondaryUserId, passedEvt.Message.Body.GetFirst<MentionSegment>()?.Target);
+            Assert.False(
+                commandTcs.Task.IsCompletedSuccessfully,
+                "Default command must NOT match a message with leading @other");
+
+            // Space out real-account group messages.
+            await Task.Delay(TimeSpan.FromSeconds(6), CT);
+
+            // Step 2: [@Bot] <keyword> must match the default command.
+            MessageBody selfMentionBody = new MessageBody()
+                                          .AddMention(primaryUserId)
+                                          .AddText($" {keyword}");
+            SendMessageResult selfSent =
+                await _fixture.SecondaryApi.SendGroupMessageAsync(testGroup, selfMentionBody, CT);
+            Assert.True(selfSent.IsSuccess, selfSent.ErrorMessage);
+            _output.WriteLine($"Sent leading @bot message: messageId={selfSent.MessageId}");
+
+            await Task.WhenAny(commandTcs.Task, Task.Delay(8000, CT));
+            Assert.True(
+                commandTcs.Task.IsCompletedSuccessfully,
+                "Default command was not triggered by leading @bot message");
+            MessageReceivedEvent matchedEvt = await commandTcs.Task;
+            Assert.Equal(primaryUserId, matchedEvt.Message.Body.GetFirst<MentionSegment>()?.Target);
+        }
+        finally
+        {
+            _fixture.Service.Events.OnMessageReceived -= eventHandler;
+            registrar.UnregisterDynamicCommand(commandId);
+        }
+    }
+
+    /// <see cref="CommandAttribute.RequireMention" />
+    [Fact]
+    public async Task Command_RequireMention_RequiresBotMentionInGroup()
+    {
+        SkipIfNotReady();
+
+        BotIdentity primarySelf   = (await _fixture.PrimaryApi!.GetSelfInfoAsync(CT)).AssertSuccess();
+        UserId      primaryUserId = primarySelf.UserId;
+        GroupId     testGroup     = TestConfig.TestGroupId;
+        string      keyword       = $"!req-at-{Guid.NewGuid():N}";
+
+        TaskCompletionSource<MessageReceivedEvent> commandTcs     = new();
+        TaskCompletionSource<MessageReceivedEvent> passthroughTcs = new();
+
+        ICommandRegistrar registrar = _fixture.Service!.Commands.TestRegistrar();
+        Guid commandId = registrar.RegisterDynamicCommand(
+            typeof(CommandTests),
+            e =>
+            {
+                commandTcs.TrySetResult(e);
+                return ValueTask.CompletedTask;
+            },
+            [keyword],
+            MatchType.Full,
+            MessageSourceScope.Group,
+            description: "require-mention test command",
+            requireMention: true);
+
+        Func<MessageReceivedEvent, ValueTask> eventHandler = e =>
+        {
+            if (e.Message.SenderId == _fixture.SecondaryUserId
+                && e.Message.GroupId == testGroup
+                && e.Message.Body.GetText().Contains(keyword))
+                passthroughTcs.TrySetResult(e);
+            return ValueTask.CompletedTask;
+        };
+        _fixture.Service.Events.OnMessageReceived += eventHandler;
+
+        try
+        {
+            // Leave space between real-account group messages across consecutive tests.
+            await Task.Delay(TimeSpan.FromSeconds(5), CT);
+
+            // Step 1: Bare text in group must NOT trigger a RequireMention command.
+            SendMessageResult bareSent =
+                await _fixture.SecondaryApi!.SendGroupMessageAsync(testGroup, new MessageBody(keyword), CT);
+            Assert.True(bareSent.IsSuccess, bareSent.ErrorMessage);
+            _output.WriteLine($"Sent bare group message: messageId={bareSent.MessageId}");
+
+            await Task.WhenAny(passthroughTcs.Task, Task.Delay(8000, CT));
+            Assert.True(
+                passthroughTcs.Task.IsCompletedSuccessfully,
+                "Bare group message should pass through when RequireMention is true");
+            Assert.False(
+                commandTcs.Task.IsCompletedSuccessfully,
+                "RequireMention command must NOT trigger on bare group text");
+
+            // Space out real-account group messages.
+            await Task.Delay(TimeSpan.FromSeconds(6), CT);
+
+            // Step 2: [@Bot][@Other] <keyword> must satisfy RequireMention because the first mention targets Bot.
+            MessageBody mentionSelfAndOther = new MessageBody()
+                                              .AddMention(primaryUserId)
+                                              .AddMention(_fixture.SecondaryUserId)
+                                              .AddText($" {keyword}");
+            SendMessageResult mentionSent =
+                await _fixture.SecondaryApi.SendGroupMessageAsync(testGroup, mentionSelfAndOther, CT);
+            Assert.True(mentionSent.IsSuccess, mentionSent.ErrorMessage);
+            _output.WriteLine($"Sent [@bot][@other] message: messageId={mentionSent.MessageId}");
+
+            await Task.WhenAny(commandTcs.Task, Task.Delay(8000, CT));
+            Assert.True(
+                commandTcs.Task.IsCompletedSuccessfully,
+                "RequireMention command was not triggered by [@bot][@other] message");
+        }
+        finally
+        {
+            _fixture.Service.Events.OnMessageReceived -= eventHandler;
+            registrar.UnregisterDynamicCommand(commandId);
+        }
+    }
+
+    /// <see cref="CommandAttribute.MatchAllSegments" />
+    [Fact]
+    public async Task Command_MatchAllSegments_MatchesMentionToken()
+    {
+        SkipIfNotReady();
+
+        GroupId testGroup = TestConfig.TestGroupId;
+        string  keyword   = $"!allseg-{Guid.NewGuid():N}";
+        string  pattern   = $@"^\[@{_fixture.SecondaryUserId.Value}\]\s*{keyword}$";
+
+        TaskCompletionSource<MessageReceivedEvent> defaultTcs     = new();
+        TaskCompletionSource<MessageReceivedEvent> allSegmentsTcs = new();
+
+        ICommandRegistrar registrar = _fixture.Service!.Commands.TestRegistrar();
+        Guid defaultId = registrar.RegisterDynamicCommand(
+            typeof(CommandTests),
+            e =>
+            {
+                defaultTcs.TrySetResult(e);
+                return ValueTask.CompletedTask;
+            },
+            [keyword],
+            MatchType.Full,
+            MessageSourceScope.Group,
+            priority: 10,
+            description: "default command that must skip leading @other");
+
+        Guid allSegmentsId = registrar.RegisterDynamicCommand(
+            typeof(CommandTests),
+            e =>
+            {
+                allSegmentsTcs.TrySetResult(e);
+                return ValueTask.CompletedTask;
+            },
+            [pattern],
+            MatchType.Regex,
+            MessageSourceScope.Group,
+            priority: 1,
+            description: "match-all-segments command",
+            matchAllSegments: true);
+
+        try
+        {
+            // Leave space between real-account group messages across consecutive tests.
+            await Task.Delay(TimeSpan.FromSeconds(5), CT);
+
+            MessageBody body = new MessageBody()
+                               .AddMention(_fixture.SecondaryUserId)
+                               .AddText($" {keyword}");
+            SendMessageResult sent = await _fixture.SecondaryApi!.SendGroupMessageAsync(testGroup, body, CT);
+            Assert.True(sent.IsSuccess, sent.ErrorMessage);
+            _output.WriteLine($"Sent MatchAllSegments trigger: messageId={sent.MessageId}");
+
+            await Task.WhenAny(allSegmentsTcs.Task, Task.Delay(8000, CT));
+            Assert.True(
+                allSegmentsTcs.Task.IsCompletedSuccessfully,
+                "MatchAllSegments command was not triggered by leading @other message");
+            Assert.False(
+                defaultTcs.Task.IsCompletedSuccessfully,
+                "Higher-priority default command must NOT match leading @other message");
+        }
+        finally
+        {
+            registrar.UnregisterDynamicCommand(defaultId);
+            registrar.UnregisterDynamicCommand(allSegmentsId);
+        }
+    }
+
+#endregion
 }
