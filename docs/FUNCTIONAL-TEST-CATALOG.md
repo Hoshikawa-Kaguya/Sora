@@ -109,7 +109,7 @@ API 测试通过 Primary Bot 调用协议 API 并验证返回结果；私聊文�
 | 13 | `Event_FriendNudge_FromSecondary` | `EventDispatcher.OnNudge`（好友） | Secondary 向 Primary 发送好友戳一戳 → Secondary Service 监听 | 🔵 | |
 | 14 | `Event_FriendFileUpload_DualBot` | `EventDispatcher.OnFileUpload`（好友） | Secondary 向 Primary 上传私聊文件 → Primary Service 监听 | 🔵 | |
 
-### CommandTests（11 项，均为 🔵 双账号）
+### CommandTests（14 项，均为 🔵 双账号）
 
 命令测试通过 Secondary Bot 发送触发消息、Primary Bot 的 CommandManager 接收并处理来验证命令系统。
 
@@ -126,6 +126,9 @@ API 测试通过 Primary Bot 调用协议 API 并验证返回结果；私聊文�
 | 9 | `ContinuousDialogue_Timeout` | 连续对话 - 超时 | 触发命令 → handler 等待 → 不发跟进 → 验证超时返回 null | |
 | 10 | `ContinuousDialogue_MultiTurn` | 连续对话 - 多轮 | 触发命令 → handler 连续两次 WaitForNextMessage → Secondary 依次发送 | |
 | 11 | `Command_NonMatchingMessage_PassesThrough` | 非匹配消息穿透 | 注册命令 → 发送不匹配消息 → 验证 EventChain 未被中断 | |
+| 12 | `Command_LeadingAddressing_RejectsOtherAndAllowsSelf` | 前置寻址过滤 | 注册默认命令 → 先发 `[@他人] <指令>` 验证跳过并穿透，再发 `[@Bot] <指令>` 验证命中 | |
+| 13 | `Command_RequireMention_RequiresBotMentionInGroup` | `RequireMention` | 注册 `RequireMention` 群指令 → 裸文本跳过穿透，`[@Bot][@他人] <指令>` 命中 | |
+| 14 | `Command_MatchAllSegments_MatchesMentionToken` | `MatchAllSegments` 段标记匹配 | 注册高优先级默认命令与低优先级全段匹配正则命令 → 发 `[@他人] <指令>` 验证前者跳过、后者命中 | |
 
 ### MessageTypeTests（12 项，均为 🔵 双账号）
 
@@ -279,13 +282,13 @@ API 测试通过 Primary Bot 调用协议 API 并验证返回结果；私聊文�
 |------|--------|------|-----------|-----------|
 | **Milky** | ApiTests | 65 | 64 | 1 |
 | **Milky** | EventTests | 14 | 1 | 13 |
-| **Milky** | CommandTests | 11 | 0 | 11 |
+| **Milky** | CommandTests | 14 | 0 | 14 |
 | **Milky** | MessageTypeTests | 12 | 0 | 12 |
 | **OB11** | ApiTests | 68 | 66 | 2 |
 | **OB11** | EventTests | 11 | 0 | 11 |
 | **OB11** | CommandTests | 12 | 0 | 12 |
 | **OB11** | MessageTypeTests | 10 | 0 | 10 |
-| **合计（含历史 OB11 用例）** | | **203** | **131** | **72** |
+| **合计（含历史 OB11 用例）** | | **206** | **131** | **75** |
 
 ## 环境变量
 

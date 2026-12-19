@@ -111,6 +111,8 @@ public static class MyCommands
 | `Expressions` | `[]` | 匹配表达式 |
 | `MatchType` | `Full` | `Full` 全文匹配、`Regex` 正则、`Keyword` 包含关键字。匹配方式与内置匹配器一一对应，不可扩展 |
 | `SourceScope` | `Any` | 指令接受的消息来源范围（`MessageSourceScope`），可组合；`Any` 表示不限来源 |
+| `RequireMention` | `false` | 群聊中要求消息以面向 Bot 自身的**前置寻址**开头；在 `MatchAllSegments = true` 或非群聊来源（`Friend` / `Temp`）下被忽略 |
+| `MatchAllSegments` | `false` | 跳过**前置寻址**校验并忽略 `RequireMention`，将全部非文本段按**段标记**拼入匹配文本后再匹配；`false` 时拦截面向他人的前置 `@` 并仅匹配纯文本 |
 | `PermissionLevel` | `Member` | 最低群角色 |
 | `SuperUserOnly` | `false` | 额外要求触发者为 `SuperUsers` 中的用户；超级用户不会绕过群角色检查 |
 | `Priority` | `0` | 命令优先级，只在所属 Assembly 内比较 |
@@ -131,6 +133,52 @@ public static ValueTask WhoAmI(MessageReceivedEvent e)
 ```
 
 范围中不含任何来源（例如 `0`）的指令在注册时记录 Warning，并且永远不会匹配。
+
+### 前置寻址、要求提及与全段匹配
+
+默认模式（`MatchAllSegments = false`）下，`CommandManager` 在匹配表达式前先判定消息的**前置寻址**：
+
+1. 从消息开头跳过纯空白 `TextSegment` 与 `ReplySegment`（不豁免引用回复时客户端自动附带的 `@原作者`），仅检查紧随其后的**首个消息段**：
+   - `MentionSegment` 且 `e.SelfId != default && Target == e.SelfId` → 视为面向 Bot（`Self`）。其后继续出现的 `@其他人`（例如 `[@Bot][@其他人] ...`）视为指令参数，正常放行。
+   - `MentionAllSegment` 或其他 `MentionSegment`（含 `e.SelfId == default`）→ 视为面向他人（`Other`），直接判定不匹配（不写命中日志、不占重入锁、不运行过滤器，也不触发 `BlockAfterMatch`）。
+   - 其他段（文本、图片等）→ 视为无前置 `@`（`None`）。正文中间或末尾出现的 `@Bot` 不算前置寻址。
+2. 若指令声明了 `RequireMention = true`：
+   - 群聊（`MessageSourceType.Group`）中仅当消息具备面向 Bot 的前置寻址时才匹配。
+   - 以下两种情况 `RequireMention` 会被**忽略**：
+     1. 同时启用了 `MatchAllSegments = true`（注册时记录 Warning）；
+     2. 消息来自非群聊来源 `Friend` / `Temp`（若 `SourceScope` 非空且不含 `Group`，注册时同样记录 Warning）。
+3. 通过前置寻址校验后，仍忽略非文本段，使用 `BodySnapshot.GetText().Trim()` 执行表达式匹配。
+
+当指令需要匹配 `@其他人`、图片、语音、引用等非文本段（或希望匹配纯非文本消息）时，可启用 **`MatchAllSegments = true`**。此时跳过前置寻址校验（同时忽略 `RequireMention`），按段顺序直接拼接全部消息段并整体 `Trim()` 后交给匹配器（段间不插入额外空格；`CommandGroup.Prefix` 拼接规则不变）：
+
+| 消息段类型 | 匹配文本中的段标记 |
+| --- | --- |
+| `TextSegment` | 原文（不转义字面 `[` `]`） |
+| `MentionSegment` | `[@{uid}]`（例如 `[@12345]`） |
+| `MentionAllSegment` | `[@all]` |
+| `ImageSegment` | `[image]` |
+| `AudioSegment` | `[audio]` |
+| `VideoSegment` | `[video]` |
+| `FileSegment` | `[file]` |
+| `FaceSegment` | `[face]` |
+| `ReplySegment` | `[reply]` |
+| `ForwardSegment` | `[forward]` |
+| `MarketFaceSegment` | `[market_face]` |
+| `LightAppSegment` | `[light_app]` |
+| `XmlSegment` | `[xml]` |
+| `MarkdownSegment` | `[markdown]` |
+
+> **提示**：段标记仅用于只读指令匹配，不是协议收发编码，且不对 `TextSegment` 中的字面方括号做转义。如果指令需要区分“用户手打的 `[image]` 文字”与“真实图片段”，应在 handler 中通过 `e.Message.Body` 复核实际消息段。
+
+```csharp
+// 仅在群聊被 @Bot 时触发（私聊中 RequireMention 自动忽略）
+[Command(Expressions = ["状态"], RequireMention = true)]
+public static ValueTask Status(MessageReceivedEvent e) => ValueTask.CompletedTask;
+
+// 匹配 "[@其他人] 夸夸" 或纯图片消息
+[Command(Expressions = [@"^\[@\d+\]\s*夸夸$"], MatchType = MatchType.Regex, MatchAllSegments = true)]
+public static ValueTask Praise(MessageReceivedEvent e) => ValueTask.CompletedTask;
+```
 
 配置 `BlockUsers` 后，框架在自动已读、连续对话和过滤器之前忽略该触发者的整个事件；同时出现在两份名单中的用户被拦截。
 
@@ -153,7 +201,7 @@ commands.Registrar.UnregisterDynamicCommand(id);
 - `ownerType` 必须是**该 Assembly 自己定义的类型**（按运行时对象比较）。Sora、运行时或其他 Assembly（包括插件所继承基类所在的 Assembly）的类型一律抛 `ArgumentException`。基类在 `Shared.dll` 时，用插件自己的派生类型作为 owner。
 - 归属完全由“句柄 + `ownerType`”决定，不检查委托代码编译在哪个 DLL 中。因此宿主代码包装插件调用的 lambda 也能明确归属到插件。
 - 动态指令与扫描指令遵循同一套启停、排序与注销规则；Assembly 或 `ownerType` 停用期间也可以注册和注销，注册的指令在两者都启用后开始匹配。
-- `sourceScope` 与特性的 `SourceScope` 含义相同，默认 `MessageSourceScope.Any`。
+- `sourceScope` 与特性的 `SourceScope` 含义相同，默认 `MessageSourceScope.Any`；`requireMention` 与 `matchAllSegments` 同理，均默认 `false`。
 - `UnregisterDynamicCommand` 只能注销本注册下的动态指令，找不到时返回 `false`。
 - 直接贴在 lambda 上的过滤器特性会被自动发现，并与 `beforeFilters` / `afterFilters` 合并、按引用去重、按 `Order` 稳定排序。
 
@@ -211,7 +259,7 @@ public sealed class CooldownAttribute : CommandBeforeFilterAttribute
 - 过滤器按 `Order` 升序执行；`Order` 相同时类级过滤器先于方法级。类级过滤器实例由组内全部指令共享，有状态的过滤器必须线程安全。
 - 过滤器在扫描或动态注册时固定，之后不再改变；停用再启用不会重建过滤器，其状态延续。
 - 过滤器的普通异常会记录日志并按放行处理。只有 `CancellationToken` 等于本次传入 token 且该 token 已取消的 `OperationCanceledException` 被视为 Sora 取消，会立即中断后续执行。
-- `CommandFilterContext.DeclaringType` 是方法声明类型；继承指令的声明类型可能与归属 Type 不同。
+- `CommandFilterContext.DeclaringType` 是方法声明类型；继承指令的声明类型可能与归属 Type 不同。`CommandFilterContext` 同时暴露 `RequireMention` 与 `MatchAllSegments` 供过滤器观测。
 
 ### 重入保护
 
@@ -299,8 +347,15 @@ await registration.UnregisterAsync(timeoutToken);
 - 其他范围只匹配来源在范围内的**带来源事件**（实现 `ISourcedEvent` 的事件：`MessageReceivedEvent`、`MessageDeletedEvent`、`NudgeEvent`、`FileUploadEvent`、`PeerPinChangedEvent`）。3.1 只判断 `MessageReceivedEvent`，其他事件一律跳过；3.2 中撤回、戳一戳、文件上传和置顶变化事件也会按各自的 `SourceType` 参与判断。
 - 不带来源的事件（如入群、好友请求）在非 `Any` 范围下仍然跳过该过滤器。
 
+## 10. 3.2 → 3.3 行为变化
+
+- 默认模式（`MatchAllSegments = false`）新增**前置寻址**校验：消息开头（跳过空白与 `ReplySegment`）若首个段为 `@其他人` 或 `@全体成员`，指令不再匹配，事件链继续向下传递。
+- 若指令需要匹配以 `@其他人` 开头的消息（包括引用他人消息时客户端自动附带 `@原作者` 的场景），可将该指令设为 `MatchAllSegments = true`，在表达式中按段标记（如 `\[reply\]`、`\[@\d+\]`）匹配，或由用户在引用时删除自动附带的 `@`。
+- 新增 `RequireMention`（默认 `false`）与 `MatchAllSegments`（默认 `false`），同时支持 `[Command]` 与 `ICommandRegistrar.RegisterDynamicCommand`。
+
 ## 相关文档
 
 - [← 返回 README](../README.md)
+- [领域术语表（GLOSSARY）](../GLOSSARY.md)
 - [V2 → V3 迁移指南](MIGRATION-V2-TO-V3.md)
 - [Adapter 开发指南](ADAPTER-DEVELOPMENT.md) — 事件管线概览

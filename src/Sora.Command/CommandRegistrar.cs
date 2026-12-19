@@ -27,18 +27,20 @@ internal sealed class CommandRegistrar : ICommandRegistrar
         Type                                  ownerType,
         Func<MessageReceivedEvent, ValueTask> handler,
         string[]                              expressions,
-        MatchType                             matchType       = MatchType.Full,
-        MessageSourceScope                    sourceScope     = MessageSourceScope.Any,
-        MemberRole                            permissionLevel = MemberRole.Member,
-        int                                   priority        = 0,
-        bool                                  blockAfterMatch = true,
-        string                                description     = "",
-        bool                                  preventReentry  = true,
-        string                                reentryMessage  = "",
-        string                                prefix          = "",
-        CommandBeforeFilterAttribute[]?       beforeFilters   = null,
-        CommandAfterFilterAttribute[]?        afterFilters    = null,
-        bool                                  superUserOnly   = false) =>
+        MatchType                             matchType        = MatchType.Full,
+        MessageSourceScope                    sourceScope      = MessageSourceScope.Any,
+        MemberRole                            permissionLevel  = MemberRole.Member,
+        int                                   priority         = 0,
+        bool                                  blockAfterMatch  = true,
+        string                                description      = "",
+        bool                                  preventReentry   = true,
+        string                                reentryMessage   = "",
+        string                                prefix           = "",
+        CommandBeforeFilterAttribute[]?       beforeFilters    = null,
+        CommandAfterFilterAttribute[]?        afterFilters     = null,
+        bool                                  superUserOnly    = false,
+        bool                                  requireMention   = false,
+        bool                                  matchAllSegments = false) =>
         _registration.Manager.RegisterDynamicCommand(
             _registration,
             ownerType,
@@ -55,7 +57,9 @@ internal sealed class CommandRegistrar : ICommandRegistrar
             prefix,
             beforeFilters,
             afterFilters,
-            superUserOnly);
+            superUserOnly,
+            requireMention,
+            matchAllSegments);
 
     /// <inheritdoc />
     public bool UnregisterDynamicCommand(Guid commandId) =>
